@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"strings"
@@ -103,24 +104,35 @@ func (g *generator) show(a, b word, score int) {
 		b.surface, moraeString(b.morae), len(b.morae), src(b), score)
 }
 
-// candidate is a rhyme line that can be posted. When there are several,
-// the longest one wins: a longer rhyme sounds better.
+// candidate is a rhyme line that can be posted. A longer rhyme sounds
+// better, so longer candidates are picked more often.
 type candidate struct {
 	text  string
-	beats int // number of morae of the rhyming words
+	beats int // number of morae per rhyming pair
 	show  func()
 }
 
-// longest picks the candidate with the most morae. cs is in random order,
-// so ties are broken at random.
-func longest(cs []candidate) (string, bool) {
+// pickLonger picks a candidate at random, doubling the weight for each
+// extra mora. Short ones still come up sometimes.
+func pickLonger(cs []candidate) (string, bool) {
 	if len(cs) == 0 {
 		return "", false
 	}
-	best := cs[0]
-	for _, c := range cs[1:] {
-		if c.beats > best.beats {
+	minBeats := cs[0].beats
+	for _, c := range cs {
+		minBeats = min(minBeats, c.beats)
+	}
+	weight := func(c candidate) float64 { return math.Exp2(float64(c.beats - minBeats)) }
+	total := 0.0
+	for _, c := range cs {
+		total += weight(c)
+	}
+	r := rand.Float64() * total
+	best := cs[len(cs)-1]
+	for _, c := range cs {
+		if r -= weight(c); r < 0 {
 			best = c
+			break
 		}
 	}
 	best.show()
@@ -143,7 +155,7 @@ func (g *generator) single() (string, bool) {
 			show:  func() { g.show(w, b, score) },
 		})
 	}
-	return longest(cs)
+	return pickLonger(cs)
 }
 
 // couplet makes "XはA YはB" like 運動は大事　板東は英二. A famous person split
@@ -180,7 +192,8 @@ func (g *generator) couplet() (string, bool) {
 			cs = append(cs, candidate{
 				text: fmt.Sprintf("%s%s%s　%s%s%s",
 					tp.subj.surface, tp.particle, tp.pred.surface, y.surface, tp.particle, b.surface),
-				beats: len(tp.subj.morae) + len(tp.pred.morae) + len(y.morae) + len(b.morae),
+				// two rhyming pairs: X/Y and A/B
+				beats: (len(tp.subj.morae) + len(tp.pred.morae) + len(y.morae) + len(b.morae)) / 2,
 				show: func() {
 					g.show(tp.subj, y, s1)
 					g.show(tp.pred, b, s2)
@@ -188,7 +201,7 @@ func (g *generator) couplet() (string, bool) {
 			})
 		}
 		// a better pass wins over a longer line of a worse pass
-		if s, ok := longest(cs); ok {
+		if s, ok := pickLonger(cs); ok {
 			return s, true
 		}
 	}
