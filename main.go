@@ -77,6 +77,10 @@ const version = "0.0.5"
 
 var revision = "HEAD"
 
+// recentCount is how many of the bot's own posts are checked not to post the
+// same text again. 24 is one day.
+const recentCount = 24
+
 // fixed is posted when no rhyme can be made.
 const fixed = "ヒウィゴー カモン"
 
@@ -86,7 +90,19 @@ type generator struct {
 	topics  []topic
 	pool    *pool
 	people  []person
+	recent  map[string]bool // texts the bot posted recently
 	verbose bool
+}
+
+// fresh drops candidates the bot posted recently, not to repeat itself.
+func (g *generator) fresh(cs []candidate) []candidate {
+	var out []candidate
+	for _, c := range cs {
+		if !g.recent[c.text] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (g *generator) show(a, b word, score int) {
@@ -155,7 +171,7 @@ func (g *generator) single() (string, bool) {
 			show:  func() { g.show(w, b, score) },
 		})
 	}
-	return pickLonger(cs)
+	return pickLonger(g.fresh(cs))
 }
 
 // couplet makes "XはA YはB" like 運動は大事　板東は英二. A famous person split
@@ -201,7 +217,7 @@ func (g *generator) couplet() (string, bool) {
 			})
 		}
 		// a better pass wins over a longer line of a worse pass
-		if s, ok := pickLonger(cs); ok {
+		if s, ok := pickLonger(g.fresh(cs)); ok {
 			return s, true
 		}
 	}
@@ -212,7 +228,7 @@ func main() {
 	var (
 		relayList = flag.String("relays", "wss://yabu.me,wss://relay-jp.nostr.wirednet.jp", "comma separated relay URLs to read the timeline from")
 		limit     = flag.Int("limit", 3000, "number of events to fetch per relay")
-		pattern   = flag.String("pattern", "random", "single, couplet, random (single or couplet) or fixed")
+		pattern   = flag.String("pattern", "random", "couplet, single, fixed or random (picked 3:2:1)")
 		noDict    = flag.Bool("nodict", false, "use only words from the timeline")
 		noPeople  = flag.Bool("nopeople", false, "do not use famous people in couplets")
 		verbose   = flag.Bool("v", false, "show readings and scores")
@@ -228,10 +244,10 @@ func main() {
 		return
 	}
 
-	// one run makes one post: a single or a couplet picked at random.
-	// the fixed pattern is for when neither can be made.
+	// one run makes one post of one pattern, picked couplet:single:fixed =
+	// 3:2:1. the fixed one is also posted when no rhyme can be made.
 	if *pattern == "random" {
-		*pattern = []string{"single", "couplet"}[rand.IntN(2)]
+		*pattern = []string{"couplet", "couplet", "couplet", "single", "single", "fixed"}[rand.IntN(6)]
 	}
 	switch *pattern {
 	case "fixed", "single", "couplet":
@@ -250,6 +266,12 @@ func main() {
 			// no timeline, no rhyme: still post the fixed one
 			fmt.Fprintln(os.Stderr, err)
 		} else {
+			// the bot's own recent posts are on the relays; no need to keep a state
+			if sk, err := secretKey(*config); err == nil {
+				if pub, err := nostr.GetPublicKey(sk); err == nil {
+					g.recent = recentPosts(ctx, strings.Split(*postTo, ","), pub, recentCount)
+				}
+			}
 			// try the picked pattern, then the other one, then give up to fixed
 			makers := []func() (string, bool){g.single, g.couplet}
 			if *pattern == "couplet" {

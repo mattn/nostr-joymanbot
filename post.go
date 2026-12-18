@@ -82,3 +82,25 @@ func publish(ctx context.Context, relays []string, config, content string) error
 	}
 	return nil
 }
+
+// recentPosts returns the texts of the last n notes by pub.
+func recentPosts(ctx context.Context, relays []string, pub string, n int) map[string]bool {
+	texts := map[string]bool{}
+	for _, url := range relays {
+		relay, err := nostr.RelayConnect(ctx, url)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", url, err)
+			continue
+		}
+		evs, err := relay.QuerySync(ctx, nostr.Filter{Kinds: []int{nostr.KindTextNote}, Authors: []string{pub}, Limit: n})
+		relay.Close()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", url, err)
+			continue
+		}
+		for _, ev := range evs {
+			texts[ev.Content] = true
+		}
+	}
+	return texts
+}
