@@ -103,8 +103,33 @@ func (g *generator) show(a, b word, score int) {
 		b.surface, moraeString(b.morae), len(b.morae), src(b), score)
 }
 
+// candidate is a rhyme line that can be posted. When there are several,
+// the longest one wins: a longer rhyme sounds better.
+type candidate struct {
+	text  string
+	beats int // number of morae of the rhyming words
+	show  func()
+}
+
+// longest picks the candidate with the most morae. cs is in random order,
+// so ties are broken at random.
+func longest(cs []candidate) (string, bool) {
+	if len(cs) == 0 {
+		return "", false
+	}
+	best := cs[0]
+	for _, c := range cs[1:] {
+		if c.beats > best.beats {
+			best = c
+		}
+	}
+	best.show()
+	return best.text, true
+}
+
 // single makes "X Y" like マンチカン　大食漢.
 func (g *generator) single() (string, bool) {
+	var cs []candidate
 	for _, i := range rand.Perm(len(g.words)) {
 		w := g.words[i]
 		b, score, ok := g.pool.partner(w, map[string]bool{}, false)
@@ -112,10 +137,13 @@ func (g *generator) single() (string, bool) {
 		if !ok || score < 64 {
 			continue
 		}
-		g.show(w, b, score)
-		return w.surface + "　" + b.surface, true
+		cs = append(cs, candidate{
+			text:  w.surface + "　" + b.surface,
+			beats: len(w.morae) + len(b.morae),
+			show:  func() { g.show(w, b, score) },
+		})
 	}
-	return "", false
+	return longest(cs)
 }
 
 // couplet makes "XはA YはB" like 運動は大事　板東は英二. A famous person split
@@ -128,20 +156,19 @@ func (g *generator) couplet() (string, bool) {
 		{true, true}, {false, true}, {true, false}, {false, false},
 	}
 	for _, pass := range passes {
+		var cs []candidate
 		for _, i := range order {
 			tp := g.topics[i]
 			var y, b word
+			var s1, s2 int
 			if pass.person {
 				who, score, ok := personFor(g.people, tp, used, pass.sameBeats)
 				if !ok {
 					continue
 				}
-				y, b = who.sei, who.mei
-				g.show(tp.subj, y, score)
-				g.show(tp.pred, b, score)
+				y, b, s1, s2 = who.sei, who.mei, score, score
 			} else {
 				// each half of a couplet needs a decent rhyme too
-				var s1, s2 int
 				var ok bool
 				if y, s1, ok = g.pool.partner(tp.subj, used, pass.sameBeats); !ok || s1 < 49 {
 					continue
@@ -149,11 +176,20 @@ func (g *generator) couplet() (string, bool) {
 				if b, s2, ok = g.pool.partner(tp.pred, map[string]bool{y.surface: true}, pass.sameBeats); !ok || s2 < 49 {
 					continue
 				}
-				g.show(tp.subj, y, s1)
-				g.show(tp.pred, b, s2)
 			}
-			return fmt.Sprintf("%s%s%s　%s%s%s",
-				tp.subj.surface, tp.particle, tp.pred.surface, y.surface, tp.particle, b.surface), true
+			cs = append(cs, candidate{
+				text: fmt.Sprintf("%s%s%s　%s%s%s",
+					tp.subj.surface, tp.particle, tp.pred.surface, y.surface, tp.particle, b.surface),
+				beats: len(tp.subj.morae) + len(tp.pred.morae) + len(y.morae) + len(b.morae),
+				show: func() {
+					g.show(tp.subj, y, s1)
+					g.show(tp.pred, b, s2)
+				},
+			})
+		}
+		// a better pass wins over a longer line of a worse pass
+		if s, ok := longest(cs); ok {
+			return s, true
 		}
 	}
 	return "", false
