@@ -70,34 +70,172 @@ func fetchPosts(ctx context.Context, relays []string, limit int) []string {
 	return posts
 }
 
+const name = "nostr-joymanbot"
+
+const version = "0.0.1"
+
+var revision = "HEAD"
+
+// fixed is posted when no rhyme can be made.
+const fixed = "ヒウィゴー カモン"
+
+// generator makes rhymes out of the words and topics found on the timeline.
+type generator struct {
+	words   []word
+	topics  []topic
+	pool    *pool
+	people  []person
+	verbose bool
+}
+
+func (g *generator) show(a, b word, score int) {
+	if !g.verbose {
+		return
+	}
+	src := func(w word) string {
+		if w.fromTimeline() {
+			return "TL"
+		}
+		return "辞書"
+	}
+	fmt.Fprintf(os.Stderr, "  %s(%s,%d拍,%s) / %s(%s,%d拍,%s) score=%d\n",
+		a.surface, moraeString(a.morae), len(a.morae), src(a),
+		b.surface, moraeString(b.morae), len(b.morae), src(b), score)
+}
+
+// single makes "X Y" like マンチカン　大食漢.
+func (g *generator) single() (string, bool) {
+	for _, i := range rand.Perm(len(g.words)) {
+		w := g.words[i]
+		b, score, ok := g.pool.partner(w, map[string]bool{}, false)
+		// a single line needs a strong rhyme
+		if !ok || score < 64 {
+			continue
+		}
+		g.show(w, b, score)
+		return w.surface + "　" + b.surface, true
+	}
+	return "", false
+}
+
+// couplet makes "XはA YはB" like 運動は大事　板東は英二. A famous person split
+// into "姓は名" makes the best second half, so try that first. Keep the
+// rhythm (|X|=|Y|, |A|=|B|) and give it up only when no topic can make it.
+func (g *generator) couplet() (string, bool) {
+	used := map[string]bool{}
+	order := rand.Perm(len(g.topics))
+	passes := []struct{ person, sameBeats bool }{
+		{true, true}, {false, true}, {true, false}, {false, false},
+	}
+	for _, pass := range passes {
+		for _, i := range order {
+			tp := g.topics[i]
+			var y, b word
+			if pass.person {
+				who, score, ok := personFor(g.people, tp, used, pass.sameBeats)
+				if !ok {
+					continue
+				}
+				y, b = who.sei, who.mei
+				g.show(tp.subj, y, score)
+				g.show(tp.pred, b, score)
+			} else {
+				// each half of a couplet needs a decent rhyme too
+				var s1, s2 int
+				var ok bool
+				if y, s1, ok = g.pool.partner(tp.subj, used, pass.sameBeats); !ok || s1 < 49 {
+					continue
+				}
+				if b, s2, ok = g.pool.partner(tp.pred, map[string]bool{y.surface: true}, pass.sameBeats); !ok || s2 < 49 {
+					continue
+				}
+				g.show(tp.subj, y, s1)
+				g.show(tp.pred, b, s2)
+			}
+			return fmt.Sprintf("%s%s%s　%s%s%s",
+				tp.subj.surface, tp.particle, tp.pred.surface, y.surface, tp.particle, b.surface), true
+		}
+	}
+	return "", false
+}
+
 func main() {
 	var (
-		relayList = flag.String("relays", "wss://yabu.me,wss://relay-jp.nostr.wirednet.jp", "comma separated relay URLs")
+		relayList = flag.String("relays", "wss://yabu.me,wss://relay-jp.nostr.wirednet.jp", "comma separated relay URLs to read the timeline from")
 		limit     = flag.Int("limit", 3000, "number of events to fetch per relay")
-		singles   = flag.Int("lines", 2, "number of single rhyme lines (X Y)")
-		couplets  = flag.Int("couplets", 1, "number of couplet lines (XはA YはB)")
+		pattern   = flag.String("pattern", "random", "single, couplet, random (single or couplet) or fixed")
 		noDict    = flag.Bool("nodict", false, "use only words from the timeline")
 		noPeople  = flag.Bool("nopeople", false, "do not use famous people in couplets")
 		verbose   = flag.Bool("v", false, "show readings and scores")
+		doPost    = flag.Bool("post", false, "post the result to nostr (nsec from $JOYMANBOT_NSEC or -config)")
+		postTo    = flag.String("post-relays", "wss://yabu.me,wss://nostr.wine,wss://nostr.compile-error.net,wss://cagliostr.compile-error.net", "comma separated relay URLs to post to")
+		config    = flag.String("config", "", "JSON file that has \"nsec\", used when $JOYMANBOT_NSEC is empty")
+		showVer   = flag.Bool("version", false, "show version")
 	)
 	flag.Parse()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	posts := fetchPosts(ctx, strings.Split(*relayList, ","), *limit)
-	if len(posts) == 0 {
-		fmt.Fprintln(os.Stderr, "no Japanese posts found")
-		os.Exit(1)
+	if *showVer {
+		fmt.Println(version)
+		return
 	}
 
+	// one run makes one post: a single or a couplet picked at random.
+	// the fixed pattern is for when neither can be made.
+	if *pattern == "random" {
+		*pattern = []string{"single", "couplet"}[rand.IntN(2)]
+	}
+	switch *pattern {
+	case "fixed", "single", "couplet":
+	default:
+		fmt.Fprintf(os.Stderr, "unknown pattern: %s\n", *pattern)
+		os.Exit(2)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	content := fixed
+	if *pattern != "fixed" {
+		g, err := newGenerator(ctx, strings.Split(*relayList, ","), *limit, !*noDict, !*noPeople, *verbose)
+		if err != nil {
+			// no timeline, no rhyme: still post the fixed one
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			// try the picked pattern, then the other one, then give up to fixed
+			makers := []func() (string, bool){g.single, g.couplet}
+			if *pattern == "couplet" {
+				makers[0], makers[1] = makers[1], makers[0]
+			}
+			for _, make := range makers {
+				if s, ok := make(); ok {
+					content = s
+					break
+				}
+			}
+		}
+	}
+	fmt.Println(content)
+
+	if *doPost {
+		if err := publish(ctx, strings.Split(*postTo, ","), *config, content); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+}
+
+func newGenerator(ctx context.Context, relays []string, limit int, useDict, usePeople, verbose bool) (*generator, error) {
+	posts := fetchPosts(ctx, relays, limit)
+	if len(posts) == 0 {
+		return nil, fmt.Errorf("no Japanese posts found")
+	}
 	d := ipa.Dict()
 	t, err := tokenizer.New(d, tokenizer.OmitBosEos())
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return nil, err
 	}
 	words, topics := extract(t, posts)
-	if *verbose {
+	if verbose {
 		fmt.Fprintf(os.Stderr, "posts=%d words=%d topics=%d\n", len(posts), len(words), len(topics))
 	}
 
@@ -108,108 +246,14 @@ func main() {
 			nouns = append(nouns, w)
 		}
 	}
-	if !*noDict {
+	if useDict {
 		nouns = append(nouns, dictWords(d)...)
 	}
-	p := newPool(nouns)
-
-	used := map[string]bool{}
-	show := func(a, b word, score int) {
-		if *verbose {
-			src := func(w word) string {
-				if w.fromTimeline() {
-					return "TL"
-				}
-				return "辞書"
-			}
-			fmt.Fprintf(os.Stderr, "  %s(%s,%d拍,%s) / %s(%s,%d拍,%s) score=%d\n",
-				a.surface, moraeString(a.morae), len(a.morae), src(a),
-				b.surface, moraeString(b.morae), len(b.morae), src(b), score)
+	g := &generator{words: words, topics: topics, pool: newPool(nouns), verbose: verbose}
+	if usePeople {
+		if g.people, err = loadPeople(); err != nil {
+			return nil, err
 		}
 	}
-
-	var lines []string
-	rand.Shuffle(len(words), func(i, j int) { words[i], words[j] = words[j], words[i] })
-	for _, w := range words {
-		if len(lines) >= *singles {
-			break
-		}
-		if used[w.surface] {
-			continue
-		}
-		b, score, ok := p.partner(w, used, false)
-		// a single line needs a strong rhyme
-		if !ok || score < 64 {
-			continue
-		}
-		used[w.surface], used[b.surface] = true, true
-		show(w, b, score)
-		lines = append(lines, w.surface+"　"+b.surface)
-	}
-
-	// couplets: XはA YはB. a famous person split into "姓は名" makes the best
-	// second half (運動は大事 / 板東は英二), so try that first. keep the rhythm
-	// (|X|=|Y|, |A|=|B|) and give it up only when no topic can make it.
-	var people []person
-	if !*noPeople {
-		if people, err = loadPeople(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}
-	rand.Shuffle(len(topics), func(i, j int) { topics[i], topics[j] = topics[j], topics[i] })
-	n := 0
-	passes := []struct{ person, sameBeats bool }{
-		{true, true}, {false, true}, {true, false}, {false, false},
-	}
-	for _, pass := range passes {
-		for _, tp := range topics {
-			if n >= *couplets {
-				break
-			}
-			if used[tp.subj.surface] || used[tp.pred.surface] {
-				continue
-			}
-			var y, b word
-			if pass.person {
-				who, score, ok := personFor(people, tp, used, pass.sameBeats)
-				if !ok {
-					continue
-				}
-				used[who.sei.surface+who.mei.surface] = true
-				y, b = who.sei, who.mei
-				show(tp.subj, y, score)
-				show(tp.pred, b, score)
-			} else {
-				// each half of a couplet needs a decent rhyme too
-				var s1, s2 int
-				var ok bool
-				if y, s1, ok = p.partner(tp.subj, used, pass.sameBeats); !ok || s1 < 49 {
-					continue
-				}
-				used[y.surface] = true
-				if b, s2, ok = p.partner(tp.pred, used, pass.sameBeats); !ok || s2 < 49 || y.surface == b.surface {
-					delete(used, y.surface)
-					continue
-				}
-				used[b.surface] = true
-				show(tp.subj, y, s1)
-				show(tp.pred, b, s2)
-			}
-			used[tp.subj.surface], used[tp.pred.surface] = true, true
-			lines = append(lines, fmt.Sprintf("%s%s%s　%s%s%s",
-				tp.subj.surface, tp.particle, tp.pred.surface, y.surface, tp.particle, b.surface))
-			n++
-		}
-	}
-
-	if len(lines) == 0 {
-		fmt.Fprintln(os.Stderr, "no rhymes found. try again later")
-		os.Exit(1)
-	}
-	fmt.Println("ナナナナ〜")
-	for _, l := range lines {
-		fmt.Println(l)
-	}
-	fmt.Println("ナナナナ〜")
+	return g, nil
 }

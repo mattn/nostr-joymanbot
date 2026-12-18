@@ -1,1 +1,6 @@
-nostr-joyman
+nostr-joymanbot
+nostr-joymanbot.exe
+*.yaml
+*.sh
+!.github/workflows/*.yaml
+k8s/

@@ -1,15 +1,16 @@
-# nostr-joyman
+# nostr-joymanbot
 
 nostr のタイムラインから日本語の投稿を拾って、ジョイマン風の韻を作るコマンドです。
 
 ```
-$ go run .
-ナナナナ〜
-仕事　川ごと
-タイミング　タスキング
-完成度は高評価　スライドはウオトカ
-ナナナナ〜
+$ go run . -pattern single
+地域　県公式
+$ go run . -pattern couplet
+人間は本能　具志堅は用高
 ```
+
+1 回の起動で 1 投稿です。単発か対句をランダムに選び、選んだほうが作れなければもう一方を試します。
+どちらも作れなかったとき（タイムラインが取れなかったときも含む）は「ヒウィゴー カモン」を投稿します。
 
 ## ジョイマンのルール
 
@@ -48,7 +49,7 @@ $ go run .
   X と Y、A と B の 2 か所で韻を踏む（運動は大事／板東は英二）
 - 対句は拍数もそろえる。「うんどうは／だいじ」が 5・3 なら「ばんどうは／えいじ」も 5・3。
   そろう組み合わせがどの対句でも見つからないときだけ、拍数の条件を外す
-- 「ナナナナ〜」で始めて「ナナナナ〜」で締める
+- 韻が作れなかったときは「ヒウィゴー カモン」
 
 ### 5. 対句の後半は有名人の「姓は名」を優先
 
@@ -68,11 +69,28 @@ IPA 辞書の一般名詞（カタカナ語か、よく使われる語）から�
 ## オプション
 
 ```
--lines N      単発の行数 (default 2)
--couplets N   対句の行数 (default 1)
+-pattern P    single, couplet, random (single か couplet), fixed (default random)
 -limit N      リレーごとに取得する投稿数 (default 3000)。リレーは 1 回で返す件数に上限があるので、時間を遡って繰り返し取る
 -relays URLs  カンマ区切りのリレー
 -nodict       タイムラインの言葉だけで作る
 -nopeople     対句に有名人を使わない
 -v            読みとスコアを表示
+-post         nostr に投稿する (鍵は $JOYMANBOT_NSEC か -config の JSON の "nsec")
+-post-relays  投稿先のリレー
+-config FILE  "nsec" を持つ JSON
+-version      バージョンを表示
+```
+
+## 運用
+
+Kubernetes の CronJob で毎時 13 分に投稿します。
+
+1. `make bump` でバージョンを上げてタグを push すると、GitHub Actions が `ghcr.io/mattn/nostr-joymanbot` をビルドする
+2. `kubectl apply -f k8s/cronjob.yaml` で CronJob を作る（nsec を含むので `k8s/` はリポジトリに入れない）
+3. 新しいイメージに切り替えるときは `./update.sh`
+
+ローカルで投稿を試すなら:
+
+```
+go run . -post -config ~/dev/nostr-profiles/npub...-config.json
 ```

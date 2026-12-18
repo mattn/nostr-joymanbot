@@ -1,6 +1,6 @@
-module github.com/mattn/nostr-joyman
+module github.com/mattn/nostr-joymanbot
 
-go 1.27.0
+go 1.26.0
 
 require (
 	github.com/ikawaha/kagome-dict v1.1.8
@@ -12,6 +12,7 @@ require (
 require (
 	github.com/ImVexed/fasturl v0.0.0-20230304231329-4e41488060f3 // indirect
 	github.com/btcsuite/btcd/btcec/v2 v2.3.4 // indirect
+	github.com/btcsuite/btcd/btcutil v1.1.5 // indirect
 	github.com/btcsuite/btcd/chaincfg/chainhash v1.1.0 // indirect
 	github.com/bytedance/sonic v1.13.1 // indirect
 	github.com/bytedance/sonic/loader v0.2.4 // indirect
