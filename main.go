@@ -72,7 +72,7 @@ func fetchPosts(ctx context.Context, relays []string, limit int) []string {
 
 const name = "nostr-joymanbot"
 
-const version = "0.0.3"
+const version = "0.0.4"
 
 var revision = "HEAD"
 
